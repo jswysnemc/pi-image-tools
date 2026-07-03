@@ -119,10 +119,12 @@ const { OsascriptPngfProvider } = await import(
 const shellEnvironmentModule = await import(pathToFileURL(join(TEST_DIST_DIR, "src", "shell-environment.js")).href);
 const configModule = await import(pathToFileURL(join(TEST_DIST_DIR, "src", "config.js")).href);
 const keybindingsModule = await import(pathToFileURL(join(TEST_DIST_DIR, "src", "keybindings.js")).href);
+const commandRunnerModule = await import(pathToFileURL(join(TEST_DIST_DIR, "src", "providers", "command-runner.js")).href);
 
 const { buildNamespaceWrappedCommand, isTmuxSession } = shellEnvironmentModule;
 const { loadImageToolsConfig } = configModule;
 const { getImagePasteShortcuts } = keybindingsModule;
+const { defaultCommandRunner } = commandRunnerModule;
 
 const { readClipboardImage, buildDefaultClipboardProviderRegistry } = await import(
   pathToFileURL(join(TEST_DIST_DIR, "src", "clipboard.js")).href
@@ -382,6 +384,17 @@ test("commandRunner maxBuffer overflow returns available true image null", () =>
   const result = provider.read({ platform: "darwin", environment: {} });
   assert.equal(result.available, true);
   assert.equal(result.image, null);
+});
+
+test("defaultCommandRunner blocks non-allowlisted command names before spawn", () => {
+  const result = defaultCommandRunner("curl;whoami", ["https://example.com"], {
+    timeout: 1_000,
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.missingCommand, false);
+  assert.equal(result.status, null);
+  assert.match(result.stderr.toString("utf8"), /not allowlisted/i);
 });
 
 test("Linux wl-paste returns available true image null on list-types failure", () => {

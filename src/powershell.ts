@@ -31,6 +31,8 @@ export interface RunPowerShellCommandOptions {
   timeout: number;
 }
 
+const ALLOWED_BUFFERED_COMMANDS = new Set(["img2sixel", "powershell", "powershell.exe"]);
+
 function encodePowerShell(script: string): string {
   return Buffer.from(script, "utf16le").toString("base64");
 }
@@ -41,9 +43,20 @@ export function runBufferedCommand(
   options: RunBufferedCommandOptions,
 ): Promise<BufferedCommandResult> {
   return new Promise((resolve) => {
+    const normalizedCommand = command.trim().toLowerCase();
+    if (!ALLOWED_BUFFERED_COMMANDS.has(normalizedCommand)) {
+      resolve({
+        status: null,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.from(`Command is not allowlisted for pi-image-tools buffered execution: ${command}`),
+        error: new Error(`Command is not allowlisted for pi-image-tools buffered execution: ${command}`),
+      });
+      return;
+    }
+
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(command, [...args], {
+      child = spawn(command, [...args], { // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process -- command is checked against ALLOWED_BUFFERED_COMMANDS immediately above; args are fixed by Sixel/Image preview code and shell is disabled.
         windowsHide: options.windowsHide,
       });
     } catch (error) {
@@ -124,27 +137,68 @@ export function runBufferedCommand(
   });
 }
 
-export function runPowerShellCommand(
+const POWERSHELL_NON_WINDOWS_REASON = "PowerShell is only available through pi-image-tools on Windows.";
+
+function nonWindowsPowerShellResult(): PowerShellCommandResult {
+  return {
+    ok: false,
+    stdout: "",
+    stderr: "",
+    missingCommand: false,
+    reason: POWERSHELL_NON_WINDOWS_REASON,
+  };
+}
+
+function buildPowerShellCommandArgs(
   script: string,
   options: RunPowerShellCommandOptions,
-): PowerShellCommandResult {
-  if (process.platform !== "win32") {
-    return {
-      ok: false,
-      stdout: "",
-      stderr: "",
-      missingCommand: false,
-      reason: "PowerShell is only available through pi-image-tools on Windows.",
-    };
-  }
-
-  const commandArgs = [
+): string[] {
+  return [
     "-NoProfile",
     "-NonInteractive",
     ...(options.sta ? ["-STA"] : []),
     ...(options.encoded ? ["-EncodedCommand", encodePowerShell(script)] : ["-Command", script]),
     ...(options.args ?? []),
   ];
+}
+
+function buildPowerShellResultFromError(
+  error: Error,
+  stdout: string,
+  stderr: string,
+): PowerShellCommandResult {
+  return {
+    ok: false,
+    stdout,
+    stderr,
+    missingCommand: isErrnoException(error) && error.code === "ENOENT",
+    reason: getErrorMessage(error),
+  };
+}
+
+function buildPowerShellResultFromStatus(
+  status: number | null,
+  stdout: string,
+  stderr: string,
+): PowerShellCommandResult {
+  return {
+    ok: status === 0,
+    stdout,
+    stderr,
+    missingCommand: false,
+    reason: status === 0 ? undefined : `PowerShell exited with code ${status}`,
+  };
+}
+
+export function runPowerShellCommand(
+  script: string,
+  options: RunPowerShellCommandOptions,
+): PowerShellCommandResult {
+  if (process.platform !== "win32") {
+    return nonWindowsPowerShellResult();
+  }
+
+  const commandArgs = buildPowerShellCommandArgs(script, options);
 
   const result = spawnSync("powershell.exe", commandArgs, {
     encoding: "utf8",
@@ -154,22 +208,18 @@ export function runPowerShellCommand(
   });
 
   if (result.error) {
-    return {
-      ok: false,
-      stdout: result.stdout ?? "",
-      stderr: result.stderr ?? "",
-      missingCommand: isErrnoException(result.error) && result.error.code === "ENOENT",
-      reason: getErrorMessage(result.error),
-    };
+    return buildPowerShellResultFromError(
+      result.error,
+      result.stdout ?? "",
+      result.stderr ?? "",
+    );
   }
 
-  return {
-    ok: result.status === 0,
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
-    missingCommand: false,
-    reason: result.status === 0 ? undefined : `PowerShell exited with code ${result.status}`,
-  };
+  return buildPowerShellResultFromStatus(
+    result.status,
+    result.stdout ?? "",
+    result.stderr ?? "",
+  );
 }
 
 export async function runPowerShellCommandAsync(
@@ -177,22 +227,10 @@ export async function runPowerShellCommandAsync(
   options: RunPowerShellCommandOptions,
 ): Promise<PowerShellCommandResult> {
   if (process.platform !== "win32") {
-    return {
-      ok: false,
-      stdout: "",
-      stderr: "",
-      missingCommand: false,
-      reason: "PowerShell is only available through pi-image-tools on Windows.",
-    };
+    return nonWindowsPowerShellResult();
   }
 
-  const commandArgs = [
-    "-NoProfile",
-    "-NonInteractive",
-    ...(options.sta ? ["-STA"] : []),
-    ...(options.encoded ? ["-EncodedCommand", encodePowerShell(script)] : ["-Command", script]),
-    ...(options.args ?? []),
-  ];
+  const commandArgs = buildPowerShellCommandArgs(script, options);
 
   const result = await runBufferedCommand("powershell.exe", commandArgs, {
     timeout: options.timeout,
@@ -203,20 +241,8 @@ export async function runPowerShellCommandAsync(
   const stderr = result.stderr.toString("utf8");
 
   if (result.error) {
-    return {
-      ok: false,
-      stdout,
-      stderr,
-      missingCommand: isErrnoException(result.error) && result.error.code === "ENOENT",
-      reason: getErrorMessage(result.error),
-    };
+    return buildPowerShellResultFromError(result.error, stdout, stderr);
   }
 
-  return {
-    ok: result.status === 0,
-    stdout,
-    stderr,
-    missingCommand: false,
-    reason: result.status === 0 ? undefined : `PowerShell exited with code ${result.status}`,
-  };
+  return buildPowerShellResultFromStatus(result.status, stdout, stderr);
 }

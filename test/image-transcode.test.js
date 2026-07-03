@@ -163,6 +163,26 @@ test("transcodeToSupportedFormat falls back to `convert` when `magick` is missin
   assert.deepEqual(calls.map((c) => c.command), ["magick", "convert"]);
 });
 
+test("transcodeToSupportedFormat rejects non-allowlisted transcode tools before invoking runner", () => {
+  const { runner, calls } = makeRunner(() => ({
+    status: 0,
+    stdout: PNG_BYTES,
+    stderr: Buffer.alloc(0),
+    pid: 0,
+    output: [],
+    signal: null,
+  }));
+
+  assert.throws(
+    () => transcodeToSupportedFormat(
+      { bytes: new Uint8Array(BMP_BYTES), mimeType: "image/bmp" },
+      { runner, tools: ["curl;whoami"] },
+    ),
+    /not an allowed ImageMagick executable/i,
+  );
+  assert.equal(calls.length, 0);
+});
+
 test("transcodeToSupportedFormat throws a helpful error when no ImageMagick binary is available", () => {
   const { runner } = makeRunner(() => {
     const error = Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" });

@@ -5,6 +5,7 @@ import type { ClipboardImage } from "./types.js";
 
 const DEFAULT_PRIMARY_TRANSCODE_TOOL = "magick";
 const LEGACY_UNIX_TRANSCODE_TOOL = "convert";
+const ALLOWED_TRANSCODE_TOOLS = new Set([DEFAULT_PRIMARY_TRANSCODE_TOOL, LEGACY_UNIX_TRANSCODE_TOOL]);
 
 /**
  * Maximum wall-clock time for a single ImageMagick invocation. Bounded so a
@@ -72,6 +73,10 @@ function getDefaultTranscodeTools(platform?: NodeJS.Platform): readonly string[]
   return [DEFAULT_PRIMARY_TRANSCODE_TOOL, LEGACY_UNIX_TRANSCODE_TOOL];
 }
 
+function isAllowedTranscodeTool(tool: string): boolean {
+  return ALLOWED_TRANSCODE_TOOLS.has(tool.trim().toLowerCase());
+}
+
 function describeTranscodeTools(tools: readonly string[]): string {
   const uniqueTools = [...new Set(tools.length > 0 ? tools : [DEFAULT_PRIMARY_TRANSCODE_TOOL])];
   if (uniqueTools.length === 1) {
@@ -114,7 +119,7 @@ export interface TranscodeRunner {
 }
 
 const defaultTranscodeRunner: TranscodeRunner = (command, args, input) =>
-  spawnSync(command, args as string[], {
+  spawnSync(command, args as string[], { // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process -- command is validated by isAllowedTranscodeTool before the default runner is reached; args are fixed ImageMagick stdin/stdout specs and shell is disabled.
     input: Buffer.from(input),
     maxBuffer: TRANSCODE_MAX_BUFFER_BYTES,
     timeout: TRANSCODE_TIMEOUT_MS,
@@ -167,6 +172,9 @@ export function transcodeToSupportedFormat(
 
   const failures: string[] = [];
   for (const tool of tools) {
+    if (!isAllowedTranscodeTool(tool)) {
+      throw new Error(`Transcode tool "${tool}" is not an allowed ImageMagick executable. Allowed tools: ${describeTranscodeTools([...ALLOWED_TRANSCODE_TOOLS])}.`);
+    }
     const result = runner(tool, [inputSpec, "png:-"], image.bytes);
     if (result.error) {
       failures.push(`${tool}: ${result.error.message}`);
