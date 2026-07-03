@@ -1,5 +1,6 @@
 import { runPowerShellCommand, type PowerShellCommandResult, type RunPowerShellCommandOptions } from "../powershell.js";
 import { MAX_BUFFER_BYTES, READ_TIMEOUT_MS } from "./command-runner.js";
+import { mapProviderReadFallback, providerEmptyImage, providerImageResult } from "./provider-helpers.js";
 import type { ClipboardImageProvider, ClipboardProviderContext, ClipboardReadResult } from "./types.js";
 
 export type PowerShellRunner = (
@@ -62,34 +63,25 @@ export class PowerShellFormsProvider implements ClipboardImageProvider {
       timeout: READ_TIMEOUT_MS,
     });
 
-    if (result.missingCommand) {
-      return { available: false, image: null };
-    }
-
-    if (!result.ok) {
-      return { available: true, image: null };
+    const fallback = mapProviderReadFallback(result, false);
+    if (fallback) {
+      return fallback;
     }
 
     const base64 = result.stdout.trim();
     if (!base64) {
-      return { available: true, image: null };
+      return providerEmptyImage();
     }
 
     try {
       const bytes = Buffer.from(base64, "base64");
       if (bytes.length === 0) {
-        return { available: true, image: null };
+        return providerEmptyImage();
       }
 
-      return {
-        available: true,
-        image: {
-          bytes: new Uint8Array(bytes),
-          mimeType: "image/png",
-        },
-      };
+      return providerImageResult(new Uint8Array(bytes), "image/png");
     } catch {
-      return { available: true, image: null };
+      return providerEmptyImage();
     }
   }
 }

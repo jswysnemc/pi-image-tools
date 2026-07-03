@@ -19,6 +19,7 @@ import type { DebugLogger } from "./debug-logger.js";
 import { getErrorMessage } from "./errors.js";
 import { getBase64DecodedByteLength, assertImageWithinByteLimit } from "./image-size.js";
 import { mimeTypeToExtension } from "./image-mime.js";
+import { logPreviewEvent, logPreviewHandlerError } from "./preview-logging.js";
 import { runBufferedCommand, runPowerShellCommandAsync, type BufferedCommandResult, type PowerShellCommandResult, type RunPowerShellCommandOptions } from "./powershell.js";
 import { buildSixelRenderLines, ensureCompleteSixelSequence } from "./sixel-protocol.js";
 import {
@@ -130,14 +131,28 @@ const sixelAvailabilityState: SixelAvailability = {
   available: false,
 };
 
+function resolveSixelAvailabilityState(
+  forceRefresh: boolean,
+  useCache: boolean,
+): SixelAvailability {
+  return useCache ? sixelAvailabilityState : { checked: false, available: false };
+}
+
+function shouldShortCircuitSixelCheck(
+  state: SixelAvailability,
+  forceRefresh: boolean,
+): boolean {
+  return state.checked && !forceRefresh;
+}
+
 async function ensureSixelModuleAvailable(
   forceRefresh = false,
   powerShellRunner: SixelPowerShellRunner = runPowerShellCommandAsync,
 ): Promise<SixelAvailability> {
   const useCache = powerShellRunner === runPowerShellCommandAsync;
-  const state: SixelAvailability = useCache ? sixelAvailabilityState : { checked: false, available: false };
+  const state = resolveSixelAvailabilityState(forceRefresh, useCache);
 
-  if (state.checked && !forceRefresh) {
+  if (shouldShortCircuitSixelCheck(state, forceRefresh)) {
     return state;
   }
 
@@ -185,9 +200,9 @@ async function ensureLinuxSixelConverterAvailable(
   processRunner: SixelProcessRunner = runBufferedCommand,
 ): Promise<SixelAvailability> {
   const useCache = processRunner === runBufferedCommand;
-  const state: SixelAvailability = useCache ? sixelAvailabilityState : { checked: false, available: false };
+  const state = resolveSixelAvailabilityState(forceRefresh, useCache);
 
-  if (state.checked && !forceRefresh) {
+  if (shouldShortCircuitSixelCheck(state, forceRefresh)) {
     return state;
   }
 
@@ -335,7 +350,9 @@ Write-Output $rendered
   } finally {
     try {
       rmSync(tempBaseDir, { recursive: true, force: true });
-    } catch {
+    } catch (error) {
+      // Temp-directory cleanup is best-effort; the OS reclaims leftover dirs.
+      void error;
     }
   }
 }
@@ -415,18 +432,6 @@ export type BuildPreviewItemsOptions = TerminalImageWidthOptions & {
   sixelPowerShellRunner?: SixelPowerShellRunner;
 };
 
-function logSixelEvent(
-  logger: DebugLogger | undefined,
-  event: string,
-  fields: Record<string, unknown> = {},
-): void {
-  try {
-    logger?.log(event, fields);
-  } catch {
-    // Debug logging is best-effort and must never block image rendering.
-  }
-}
-
 export async function buildPreviewItems(
   images: readonly ImagePayload[],
   options: BuildPreviewItemsOptions = {},
@@ -445,7 +450,7 @@ export async function buildPreviewItems(
     ? await ensureSixelConverterAvailable(false, platform, processRunner, powerShellRunner)
     : undefined;
 
-  logSixelEvent(options.logger, "image-preview.sixel.detected", {
+  logPreviewEvent(options.logger, "image-preview.sixel.detected", {
     attemptSixel,
     available: sixelState?.available ?? false,
     converter: sixelState?.converter ?? null,
@@ -460,7 +465,7 @@ export async function buildPreviewItems(
     if (attemptSixel && sixelState?.available && sixelState.converter) {
       const conversion = await convertImageToSixelSequence(image, sixelState.converter, processRunner, powerShellRunner);
       if (conversion.sequence) {
-        logSixelEvent(options.logger, "image-preview.sixel.converted", {
+        logPreviewEvent(options.logger, "image-preview.sixel.converted", {
           converter: sixelState.converter,
           mimeType: image.mimeType,
           rows,
@@ -476,7 +481,7 @@ export async function buildPreviewItems(
         continue;
       }
 
-      logSixelEvent(options.logger, "image-preview.sixel.conversion_failed", {
+      logPreviewEvent(options.logger, "image-preview.sixel.conversion_failed", {
         converter: sixelState.converter,
         mimeType: image.mimeType,
         error: conversion.error ?? "unknown",
@@ -511,18 +516,6 @@ export async function buildPreviewItems(
 
 export interface RegisterImagePreviewDisplayOptions {
   logger?: DebugLogger;
-}
-
-function logPreviewHandlerError(
-  logger: DebugLogger | undefined,
-  event: string,
-  error: unknown,
-): void {
-  try {
-    logger?.log(event, { error: getErrorMessage(error) });
-  } catch {
-    // Debug logging is best-effort inside Pi event handlers.
-  }
 }
 
 export function registerImagePreviewDisplay(

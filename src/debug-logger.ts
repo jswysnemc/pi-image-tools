@@ -53,8 +53,10 @@ export class DebugLogger {
         () => this.appendLine(line),
       );
       void this.writeQueue.catch(() => undefined);
-    } catch {
-      // Debug logging must never affect extension behavior.
+    } catch (error) {
+      // Debug logging must never affect extension behavior; the write queue
+      // is left untouched so subsequent log calls continue to drain normally.
+      void error;
     }
   }
 

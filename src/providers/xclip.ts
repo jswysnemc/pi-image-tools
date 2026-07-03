@@ -1,58 +1,32 @@
+import { CommandRunnerProvider, providerEmptyImage, providerImageResult, providerUnavailable, LIST_TYPES_TIMEOUT_MS, parseMimeTypeList, type CommandRunnerProviderOptions, type ClipboardProviderContext, type ClipboardReadResult } from "./provider-helpers.js";
 import { normalizeMimeType, selectPreferredImageMimeType, SUPPORTED_IMAGE_MIME_TYPES } from "../image-mime.js";
-import {
-  defaultCommandRunner,
-  LIST_TYPES_TIMEOUT_MS,
-  MAX_BUFFER_BYTES,
-  READ_TIMEOUT_MS,
-  type CommandRunner,
-} from "./command-runner.js";
-import type { ClipboardImageProvider, ClipboardProviderContext, ClipboardReadResult } from "./types.js";
 
-export interface XclipProviderOptions {
-  priority?: number;
-  commandRunner?: CommandRunner;
-}
-
-export class XclipProvider implements ClipboardImageProvider {
-  readonly capabilities;
-  private readonly commandRunner: CommandRunner;
-
-  constructor(options: XclipProviderOptions = {}) {
-    this.capabilities = {
-      id: "xclip",
-      name: "xclip",
-      platforms: ["linux"],
-      priority: options.priority ?? 20,
-    };
-    this.commandRunner = options.commandRunner ?? defaultCommandRunner;
-  }
-
-  isAvailable(_context: ClipboardProviderContext): boolean {
-    return true;
+export class XclipProvider extends CommandRunnerProvider {
+  constructor(options: CommandRunnerProviderOptions = {}) {
+    super(
+      {
+        id: "xclip",
+        name: "xclip",
+        platforms: ["linux"],
+        priority: options.priority ?? 20,
+      },
+      options,
+    );
   }
 
   read(context: ClipboardProviderContext): ClipboardReadResult {
-    const targets = this.commandRunner(
+    const targets = this.runCommand(
       "xclip",
       ["-selection", "clipboard", "-t", "TARGETS", "-o"],
-      {
-        environment: context.environment,
-        maxBuffer: MAX_BUFFER_BYTES,
-        timeout: LIST_TYPES_TIMEOUT_MS,
-      },
+      context,
+      LIST_TYPES_TIMEOUT_MS,
     );
 
     if (targets.missingCommand) {
-      return { available: false, image: null };
+      return providerUnavailable();
     }
 
-    const advertisedMimeTypes = targets.ok
-      ? targets.stdout
-          .toString("utf8")
-          .split(/\r?\n/)
-          .map((mimeType) => mimeType.trim())
-          .filter((mimeType) => mimeType.length > 0)
-      : [];
+    const advertisedMimeTypes = targets.ok ? parseMimeTypeList(targets.stdout) : [];
 
     const preferredMimeType =
       advertisedMimeTypes.length > 0 ? selectPreferredImageMimeType(advertisedMimeTypes) : null;
@@ -61,27 +35,17 @@ export class XclipProvider implements ClipboardImageProvider {
       : [...SUPPORTED_IMAGE_MIME_TYPES];
 
     for (const mimeType of mimeTypesToTry) {
-      const imageData = this.commandRunner(
+      const imageData = this.runCommand(
         "xclip",
         ["-selection", "clipboard", "-t", mimeType, "-o"],
-        {
-          environment: context.environment,
-          maxBuffer: MAX_BUFFER_BYTES,
-          timeout: READ_TIMEOUT_MS,
-        },
+        context,
       );
 
       if (imageData.ok && imageData.stdout.length > 0) {
-        return {
-          available: true,
-          image: {
-            bytes: new Uint8Array(imageData.stdout),
-            mimeType: normalizeMimeType(mimeType),
-          },
-        };
+        return providerImageResult(new Uint8Array(imageData.stdout), normalizeMimeType(mimeType));
       }
     }
 
-    return { available: true, image: null };
+    return providerEmptyImage();
   }
 }

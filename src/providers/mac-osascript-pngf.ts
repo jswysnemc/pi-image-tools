@@ -1,11 +1,4 @@
-import { buildNamespaceWrappedCommand, defaultCommandExists, type CommandExists } from "../shell-environment.js";
-import {
-  defaultCommandRunner,
-  MAX_BUFFER_BYTES,
-  READ_TIMEOUT_MS,
-  type CommandRunner,
-} from "./command-runner.js";
-import type { ClipboardImageProvider, ClipboardProviderContext, ClipboardReadResult } from "./types.js";
+import { NamespacedCommandProvider, providerEmptyImage, providerImageResult, type ClipboardReadResult, type CommandExists, type CommandResult, type CommandRunner } from "./provider-helpers.js";
 
 const PNGF_SCRIPT = `try
   set imageData to the clipboard as «class PNGf»
@@ -40,62 +33,30 @@ function parseAppleScriptPngfData(stdout: Buffer): Uint8Array | null {
   return bytes.length > 0 ? new Uint8Array(bytes) : null;
 }
 
-export class OsascriptPngfProvider implements ClipboardImageProvider {
-  readonly capabilities;
-  private readonly commandRunner: CommandRunner;
-  private readonly commandExists: CommandExists;
-
+export class OsascriptPngfProvider extends NamespacedCommandProvider {
   constructor(options: OsascriptPngfProviderOptions = {}) {
-    this.capabilities = {
-      id: "mac-osascript-pngf",
-      name: "osascript PNGf",
-      platforms: ["darwin"],
-      priority: options.priority ?? 30,
-    };
-    this.commandRunner = options.commandRunner ?? defaultCommandRunner;
-    this.commandExists = options.commandExists ?? defaultCommandExists;
-  }
-
-  isAvailable(context: ClipboardProviderContext): boolean {
-    try {
-      return this.commandExists("osascript", context);
-    } catch {
-      return false;
-    }
-  }
-
-  read(context: ClipboardProviderContext): ClipboardReadResult {
-    const wrapped = buildNamespaceWrappedCommand(
+    super(
+      {
+        id: "mac-osascript-pngf",
+        name: "osascript PNGf",
+        platforms: ["darwin"],
+        priority: options.priority ?? 30,
+      },
       "osascript",
-      ["-e", PNGF_SCRIPT],
-      context,
-      this.commandExists,
+      options,
     );
-    const result = this.commandRunner(wrapped.command, wrapped.args, {
-      environment: context.environment,
-      maxBuffer: MAX_BUFFER_BYTES,
-      timeout: READ_TIMEOUT_MS,
-    });
+  }
 
-    if (result.missingCommand) {
-      return { available: false, image: null };
-    }
+  protected buildArgs(): readonly string[] {
+    return ["-e", PNGF_SCRIPT];
+  }
 
-    if (!result.ok || result.stdout.length === 0) {
-      return { available: true, image: null };
-    }
-
+  protected readFromResult(result: CommandResult): ClipboardReadResult {
     const bytes = parseAppleScriptPngfData(result.stdout);
     if (!bytes) {
-      return { available: true, image: null };
+      return providerEmptyImage();
     }
 
-    return {
-      available: true,
-      image: {
-        bytes,
-        mimeType: "image/png",
-      },
-    };
+    return providerImageResult(bytes, "image/png");
   }
 }

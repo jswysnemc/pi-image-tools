@@ -26,39 +26,32 @@ type ImagePreviewModule = typeof import("./image-preview.js");
 type InlineUserPreviewModule = typeof import("./inline-user-preview.js");
 type RecentImagesModule = typeof import("./recent-images.js");
 
-let clipboardModulePromise: Promise<ClipboardModule> | undefined;
-let imagePreviewModulePromise: Promise<ImagePreviewModule> | undefined;
-let inlineUserPreviewModulePromise: Promise<InlineUserPreviewModule> | undefined;
-let recentImagesModulePromise: Promise<RecentImagesModule> | undefined;
+const lazyModules = new Map<string, Promise<unknown>>();
 const imagePreviewDisplayRegistrations = new WeakSet<ExtensionAPI>();
 const inlineUserPreviewRegistrations = new WeakSet<ExtensionAPI>();
 const previewRegistrationPromises = new WeakMap<ExtensionAPI, Promise<void>>();
 
-function loadClipboardModule(): Promise<ClipboardModule> {
-  clipboardModulePromise ??= import("./clipboard.js");
-  return clipboardModulePromise;
-}
+/**
+ * Lazily import and cache a module by key. The factory uses a literal
+ * `import("./path.js")` so TypeScript keeps full module-type inference; the
+ * key retains a single in-flight promise per module across calls.
+ */
+function loadModule<T>(key: string, factory: () => Promise<T>): Promise<T> {
+  const cached = lazyModules.get(key);
+  if (cached !== undefined) {
+    return cached as Promise<T>;
+  }
 
-function loadImagePreviewModule(): Promise<ImagePreviewModule> {
-  imagePreviewModulePromise ??= import("./image-preview.js");
-  return imagePreviewModulePromise;
-}
-
-function loadInlineUserPreviewModule(): Promise<InlineUserPreviewModule> {
-  inlineUserPreviewModulePromise ??= import("./inline-user-preview.js");
-  return inlineUserPreviewModulePromise;
-}
-
-function loadRecentImagesModule(): Promise<RecentImagesModule> {
-  recentImagesModulePromise ??= import("./recent-images.js");
-  return recentImagesModulePromise;
+  const promise = factory();
+  lazyModules.set(key, promise);
+  return promise;
 }
 
 async function ensureImagePreviewDisplayRegistered(
   pi: ExtensionAPI,
   logger: DebugLogger,
 ): Promise<ImagePreviewModule> {
-  const module = await loadImagePreviewModule();
+  const module = await loadModule<ImagePreviewModule>("image-preview", () => import("./image-preview.js"));
   if (!imagePreviewDisplayRegistrations.has(pi)) {
     imagePreviewDisplayRegistrations.add(pi);
     module.registerImagePreviewDisplay(pi, { logger });
@@ -68,12 +61,12 @@ async function ensureImagePreviewDisplayRegistered(
 
 async function ensurePreviewRegistrations(pi: ExtensionAPI, logger: DebugLogger): Promise<void> {
   let registrationPromise = previewRegistrationPromises.get(pi);
-  if (!registrationPromise) {
+  if (registrationPromise === undefined) {
     registrationPromise = (async () => {
       await ensureImagePreviewDisplayRegistered(pi, logger);
 
       if (!inlineUserPreviewRegistrations.has(pi)) {
-        const module = await loadInlineUserPreviewModule();
+        const module = await loadModule<InlineUserPreviewModule>("inline-user-preview", () => import("./inline-user-preview.js"));
         inlineUserPreviewRegistrations.add(pi);
         module.registerInlineUserImagePreview(pi, { logger });
       }
@@ -116,7 +109,7 @@ function removeAttachmentIndicators(text: string): string {
 
 async function cacheImageForRecentPicker(ctx: PasteContext, image: ClipboardImage): Promise<void> {
   try {
-    const { persistImageToRecentCache } = await loadRecentImagesModule();
+    const { persistImageToRecentCache } = await loadModule<RecentImagesModule>("recent-images", () => import("./recent-images.js"));
     persistImageToRecentCache(image);
   } catch (error) {
     if (ctx.hasUI) {
@@ -206,6 +199,9 @@ async function showRecentSelectionPreview(
 
 export default function imageToolsExtension(pi: ExtensionAPI): void {
   const config = loadImageToolsConfig();
+  if (!config.enabled) {
+    return;
+  }
   const logger = DebugLogger.create(config);
   const pendingImages: PendingImage[] = [];
 
@@ -230,7 +226,7 @@ export default function imageToolsExtension(pi: ExtensionAPI): void {
     }
 
     try {
-      const { readClipboardImage } = await loadClipboardModule();
+      const { readClipboardImage } = await loadModule<ClipboardModule>("clipboard", () => import("./clipboard.js"));
       const image = await readClipboardImage();
       if (!image) {
         ctx.ui.notify("No image found in clipboard.", "warning");
@@ -261,7 +257,7 @@ export default function imageToolsExtension(pi: ExtensionAPI): void {
         formatRecentImageLabel,
         getRecentImageCacheDirectory,
         loadRecentImage,
-      } = await loadRecentImagesModule();
+      } = await loadModule<RecentImagesModule>("recent-images", () => import("./recent-images.js"));
       const discovery = discoverRecentImages();
       if (discovery.candidates.length === 0) {
         ctx.ui.notify(

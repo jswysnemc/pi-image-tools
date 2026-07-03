@@ -7,8 +7,8 @@ import { Image, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 import { isRecord } from "./config.js";
 import type { DebugLogger } from "./debug-logger.js";
-import { getErrorMessage } from "./errors.js";
 import { buildPreviewItems, type ImagePayload, type ImagePreviewItem } from "./image-preview.js";
+import { logPreviewHandlerError } from "./preview-logging.js";
 import { buildSixelRenderLines, isInlineImageProtocolLine } from "./sixel-protocol.js";
 import { setActiveTerminalImageSettingsCwd } from "./terminal-image-width.js";
 
@@ -235,7 +235,7 @@ function buildPreviewItemsOnce(
 ): Promise<ImagePreviewItem[]> {
   const signature = getImagePayloadSignature(images);
   const existing = inFlightPreviewItems.get(signature);
-  if (existing) {
+  if (existing !== undefined) {
     return existing;
   }
 
@@ -299,8 +299,9 @@ function isUserMessageComponentLike(value: unknown): value is UserMessageInstanc
 function requestInteractiveModeRender(mode: InteractiveModeLike): void {
   try {
     mode.ui?.requestRender?.();
-  } catch {
-    // Rendering will be retried by the next TUI update.
+  } catch (error) {
+    // Rendering is retried by the next TUI update; never propagate render failures.
+    void error;
   }
 }
 
@@ -335,18 +336,6 @@ function addPreviewItemsAfterLatestUserMessage(
   return false;
 }
 
-function logInlinePreviewError(
-  logger: DebugLogger | undefined,
-  event: string,
-  error: unknown,
-): void {
-  try {
-    logger?.log(event, { error: getErrorMessage(error) });
-  } catch {
-    // Debug logging is best-effort inside Pi event handlers.
-  }
-}
-
 function patchInteractiveMode(logger?: DebugLogger): void {
   const prototype = (InteractiveMode as unknown as { prototype: InteractiveModePrototype }).prototype;
   if (!prototype) {
@@ -370,7 +359,7 @@ function patchInteractiveMode(logger?: DebugLogger): void {
 
   prototype.getUserMessageText = function getUserMessageTextWithImagePlaceholder(message: unknown): string {
     const original = prototype.__piImageToolsOriginalGetUserMessageText;
-    const text = original ? original.call(this, message) : "";
+    const text = original ? original.call(this, message) as string : "";
     if (text.trim().length > 0) {
       return text;
     }
@@ -423,7 +412,7 @@ function patchInteractiveMode(logger?: DebugLogger): void {
         }
       })
       .catch((error: unknown) => {
-        logInlinePreviewError(logger, "inline-user-preview.build_preview_failed", error);
+        logPreviewHandlerError(logger, "inline-user-preview.build_preview_failed", error);
       });
   };
 
@@ -443,7 +432,7 @@ export function registerInlineUserImagePreview(
     try {
       patchInteractiveMode(options.logger);
     } catch (error) {
-      logInlinePreviewError(options.logger, "inline-user-preview.patch_failed", error);
+      logPreviewHandlerError(options.logger, "inline-user-preview.patch_failed", error);
     }
   };
 
@@ -462,7 +451,7 @@ export function registerInlineUserImagePreview(
       applyPatch();
       schedulePatch();
     } catch (error) {
-      logInlinePreviewError(options.logger, `inline-user-preview.${eventName}_failed`, error);
+      logPreviewHandlerError(options.logger, `inline-user-preview.${eventName}_failed`, error);
     }
   };
 
@@ -486,7 +475,7 @@ export function registerInlineUserImagePreview(
 
       return { imagePayloads, previewItems };
     } catch (error) {
-      logInlinePreviewError(options.logger, "inline-user-preview.prepare_submitted_preview_failed", error);
+      logPreviewHandlerError(options.logger, "inline-user-preview.prepare_submitted_preview_failed", error);
       return undefined;
     }
   };

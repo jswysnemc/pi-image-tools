@@ -14,6 +14,7 @@ export interface ImageToolsShortcutConfig {
 }
 
 export interface ImageToolsConfig {
+  enabled: boolean;
   debug: boolean;
   shortcuts: ImageToolsShortcutConfig;
 }
@@ -129,6 +130,7 @@ function parseConfig(rawConfig: unknown, path: string, platform: NodeJS.Platform
 
   return {
     debug: parseBoolean(rawConfig.debug, "debug", path),
+    enabled: parseBoolean(rawConfig.enabled, "enabled", path, true),
     shortcuts: parseShortcutConfig(rawConfig.shortcuts, path, platform),
   };
 }
@@ -137,6 +139,7 @@ export function loadImageToolsConfig(path = getConfigPath(), options: LoadImageT
   const platform = options.platform ?? process.platform;
   if (!existsSync(path)) {
     return {
+      enabled: true,
       debug: false,
       shortcuts: getDefaultShortcutConfig(platform),
     };
